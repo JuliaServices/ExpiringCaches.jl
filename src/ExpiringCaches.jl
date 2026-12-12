@@ -271,14 +271,23 @@ function expire!(val::TimestampedValue{V}, key::K,
     return
 end
 
+# Use one clock reading for the decision and the delay. A second reading
+# could fall past the deadline and give Timer a negative delay.
+function eviction_delay(x::TimestampedValue, timeout, now)
+    age = Dates.value(now - x.timestamp)
+    ms = Dates.toms(timeout)
+    age > ms && return nothing
+    # Values remain valid at exactly the timeout. Wait for the next millisecond.
+    return ms - age + 1
+end
+
 function evict_after(cache::Cache, key, ms)
     Timer(ms / 1000) do _
         lock(cache.lock) do
             x = get(cache.cache, key, nothing)
-            if x !== nothing && !expired(x, cache.strategy)
-                age = Dates.value(Dates.now(Dates.UTC) - x.timestamp)
-                # 1 ms extra, so the age read in whole milliseconds is past the timeout
-                return evict_after(cache, key, Dates.toms(cache.strategy.timeout) - age + 1)
+            if x !== nothing
+                delay = eviction_delay(x, cache.strategy.timeout, Dates.now(Dates.UTC))
+                delay === nothing || return evict_after(cache, key, delay)
             end
             delete!(cache.cache, key)
             delete!(cache.timed, key)
