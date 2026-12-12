@@ -132,11 +132,29 @@ end
 
 @testset "timeout evicts stored values" begin
     cache = Cache{Int, Int}(ExpireOnTimeout(Dates.Millisecond(800)))
+    # length skips expired entries even if the timer failed to remove them.
+    purged() = lock(cache.lock) do
+        isempty(cache.cache) && isempty(cache.timed)
+    end
     cache[1] = 2
     sleep(0.05)
     @test length(cache) == 1
-    @test timedwait(() -> length(cache) == 0, 5.0) == :ok
+    @test timedwait(purged, 5.0) == :ok
+    cache[1] = 3
+    @test timedwait(purged, 5.0) == :ok
     @test isempty(cache)
+end
+
+@testset "timer delay at the expiration boundary" begin
+    start = Dates.DateTime(2026, 1, 1)
+    timeout = Dates.Millisecond(30)
+    deadline = start + timeout
+    original = ExpiringCaches.TimestampedValue(1, start)
+    replacement = ExpiringCaches.TimestampedValue(2, start + Dates.Millisecond(10))
+    @test ExpiringCaches.eviction_delay(original, timeout, deadline) == 1
+    @test ExpiringCaches.eviction_delay(original, timeout, deadline + Dates.Millisecond(5)) === nothing
+    @test ExpiringCaches.eviction_delay(replacement, timeout, deadline) == 11
+    @test ExpiringCaches.eviction_delay(original, timeout, start - Dates.Millisecond(5)) == 36
 end
 
 @testset "timeout keeps only the current value alive" begin
